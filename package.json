@@ -1,6 +1,6 @@
 {
 	"name": "showdown-chatbot",
-	"version": "2.30.8",
+	"version": "2.32.1",
 	"author": {
 		"name": "Agustin San Roman",
 		"email": "agustinsanromanguzman@gmail.com",
@@ -20,12 +20,11 @@
 		"@asanrom/showdown-chatbot-codemirror": "1.0.2",
 		"busboy": "1.6.0",
 		"json5": "2.2.3",
-		"sockjs-client": "1.6.1",
-		"websocket": "1.0.34"
+		"websocket": "1.0.35"
 	},
 	"optionalDependencies": {
 		"githubhook": "1.9.3",
-		"mysql": "2.18.1"
+		"mysql2": "3.24.6"
 	},
 	"description": "Bot for Pokemon Showdown",
 	"homepage": "https://github.com/AgustinSRG/Showdown-ChatBot",
@@ -36,6 +35,7 @@
 	"private": true,
 	"license": "MIT",
 	"devDependencies": {
-		"eslint": "8.57.0"
+		"eslint": "10.17.0",
+		"globals": "17.15.0"
 	}
 }

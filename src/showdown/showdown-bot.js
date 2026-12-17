@@ -1,19 +1,10 @@
 /**
- * Pokemon Showdown Basic Bot
- * Author: Agustin San Roman (C) Copyright 2016
+ * Showdown ChatBot Connection Handler
+ * Showdown ChatBot is distributed under the terms of the MIT License
+ * (https://github.com/AgustinSRG/Showdown-ChatBot/blob/master/LICENSE)
  *
- * This library is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This library is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this library.  If not, see <http://www.gnu.org/licenses/>.
+ * This file handles the connector to the server,
+ * including sending/receiving messages, basic parsing and account login
  */
 
 'use strict';
@@ -21,7 +12,7 @@
 const Text = Tools('text');
 const Events = Tools('events');
 const Util = require('util');
-const SockJS = require('sockjs-client');
+const WebSocket = require('websocket').w3cwebsocket;
 const Https = require('https');
 
 const Default_Room = "lobby"; // If the server sends a message without specifying the room
@@ -141,13 +132,18 @@ class Bot {
 	 * @returns {String} The websocket url to connect
 	 */
 	getConnectionUrl() {
-		return Util.format("%s://%s:%d/showdown/", this.secure ? "https" : "http", this.server, this.port);
+		return Util.format("%s://%s:%d/showdown/websocket", this.secure ? "wss" : "ws", this.server, this.port);
 	}
 
 	/**
+	 * @param {String} [action] - Optional API action name ('login' | 'getassertion')
 	 * @returns {String} The login server url
 	 */
-	getLoginUrl() {
+	getLoginUrl(action) {
+		if (action && this.loginUrl.serverId === Default_Server_Id) {
+			return Util.format("https://%s/api/%s",
+				encodeURIComponent(this.loginUrl.loginServer), encodeURIComponent(action));
+		}
 		return Util.format("https://%s/~~%s/action.php",
 			encodeURIComponent(this.loginUrl.loginServer), encodeURIComponent(this.loginUrl.serverId));
 	}
@@ -224,7 +220,7 @@ class Bot {
 		if (this.status.connected || this.socket) return;
 		this.closed = false;
 		this.reset();
-		this.socket = new SockJS(this.getConnectionUrl());
+		this.socket = new WebSocket(this.getConnectionUrl());
 		this.socket.onerror = function () {
 			this.connecting = false;
 			this.reset();
@@ -309,7 +305,8 @@ class Bot {
 		}
 
 		let data = "";
-		let url = new URL(this.getLoginUrl());
+		let action = pass ? "login" : "getassertion";
+		let url = new URL(this.getLoginUrl(action));
 		let requestOptions = {
 			hostname: url.hostname,
 			port: url.port,
@@ -317,19 +314,27 @@ class Bot {
 			agent: false,
 		};
 
+		let params = new URLSearchParams();
+		if (url.pathname.endsWith('/action.php')) {
+			params.set('act', action);
+		}
+
 		if (!pass) {
 			requestOptions.method = 'GET';
-			requestOptions.path += '?act=getassertion&userid=' +
-				Text.toId(nick) + '&challengekeyid=' + this.status.challstr.id +
-				'&challenge=' + this.status.challstr.str;
+			params.set('userid', Text.toId(nick));
+			params.set('challengekeyid', this.status.challstr.id);
+			params.set('challenge', this.status.challstr.str);
+			requestOptions.path += '?' + params.toString();
 		} else {
 			requestOptions.method = 'POST';
-			data = 'act=login&name=' + Text.toId(nick) + '&pass=' + pass +
-				'&challengekeyid=' + this.status.challstr.id + '&challenge=' +
-				this.status.challstr.str;
+			params.set('name', Text.toId(nick));
+			params.set('pass', pass);
+			params.set('challengekeyid', this.status.challstr.id);
+			params.set('challenge', this.status.challstr.str);
+			data = params.toString();
 			requestOptions.headers = {
 				'Content-Type': 'application/x-www-form-urlencoded',
-				'Content-Length': data.length,
+				'Content-Length': Buffer.byteLength(data),
 			};
 		}
 
@@ -340,8 +345,8 @@ class Bot {
 				str += chunk;
 			});
 			res.on('end', function () {
-				str = str.toLowerCase();
-				if (str === ';' || str.includes('wrong password')) {
+				const lower = str.toLowerCase();
+				if (str === ';' || lower.includes('wrong password')) {
 					this.events.emit('renamefailure', 'wrongpassword', nick, pass);
 					if (errorCallback && typeof errorCallback === "function") {
 						errorCallback("Wrong Password");
@@ -355,7 +360,7 @@ class Bot {
 					}
 					return;
 				}
-				if (str.includes('heavy load')) {
+				if (lower.includes('heavy load')) {
 					this.events.emit('renamefailure', 'heavyload', nick, pass);
 					if (errorCallback && typeof errorCallback === "function") {
 						errorCallback("Heavy Load");
@@ -363,11 +368,12 @@ class Bot {
 					return;
 				}
 				try {
-					str = JSON.parseNoPrototype(str.substr(1));
-					if (str.actionsuccess) {
-						str = str.assertion;
+					const jsonStr = str.startsWith(']') ? str.substr(1) : str;
+					const parsed = JSON.parseNoPrototype(jsonStr);
+					if (parsed.actionsuccess) {
+						str = parsed.assertion;
 					} else {
-						this.events.emit('renamefailure', 'unknown', nick, pass, JSON.stringify(str));
+						this.events.emit('renamefailure', 'unknown', nick, pass, JSON.stringify(parsed));
 						if (errorCallback && typeof errorCallback === "function") {
 							errorCallback("Unknown Error");
 						}
@@ -516,7 +522,7 @@ class Bot {
 		}
 
 		if (this.msgQueue.length > 0) {
-			const waitUntil = (this.sendingQueue.length > 0) ? (Date.now() - this.sendingQueue[0].et) : 0;
+			const waitUntil = (this.sendingQueue.length > 0) ? (this.sendingQueue[0].et - Date.now()) : 0;
 			if (waitUntil > 0) {
 				this.sendingQueueTimeout = setTimeout(function () {
 					this.sendingQueueTimeout = null;
@@ -815,6 +821,10 @@ class Bot {
 					if (!(code & 2)) formatData.ladder = false;
 					if (!(code & 4)) formatData.chall = false;
 					if (!(code & 8)) formatData.disableTournaments = true;
+					if (code & 16) formatData.level50 = true;
+					if (code & 64) formatData.bestOfDefault = true;
+					if (code & 128) formatData.teraPreviewDefault = true;
+					if (code & 256) formatData.itemClauseDefault = true;
 				} else {
 					if (name.substr(name.length - 2) === ',#') { // preset teams
 						formatData.team = false;

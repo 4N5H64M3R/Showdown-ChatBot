@@ -5,11 +5,13 @@
 'use strict';
 
 class MoveDecision {
-	constructor(moveId, target, mega, move, zmove, ultra, dynamax, terastallize) {
+	constructor(moveId, target, mega, move, zmove, ultra, dynamax, terastallize, megax, megay) {
 		this.type = "move";
 		this.move = move || "struggle";
 		this.moveId = moveId || 0;
 		this.mega = mega || false;
+		this.megax = megax || false;
+		this.megay = megay || false;
 		this.zmove = zmove || false;
 		this.ultra = ultra || false;
 		this.dynamax = dynamax || false;
@@ -50,6 +52,32 @@ exports.SwitchDecision = SwitchDecision;
 exports.TeamDecision = TeamDecision;
 exports.PassDecision = PassDecision;
 exports.ShiftDecision = ShiftDecision;
+
+function getMegaFlags(active, poke) {
+	return {
+		mega: !!((active && active.canMegaEvo) || (poke && poke.canMegaEvo)),
+		megax: !!((active && active.canMegaEvoX) || (poke && poke.canMegaEvoX)),
+		megay: !!((active && active.canMegaEvoY) || (poke && poke.canMegaEvoY)),
+	};
+}
+
+function canMegaEvo(active, poke) {
+	const flags = getMegaFlags(active, poke);
+	return flags.mega || flags.megax || flags.megay;
+}
+
+function decisionUsesMega(des, active, poke) {
+	if (!des) return false;
+	if (!active && !poke) {
+		return !!(des.mega || des.megax || des.megay);
+	}
+	const flags = getMegaFlags(active, poke);
+	return (flags.mega && !!des.mega) || (flags.megax && !!des.megax) || (flags.megay && !!des.megay);
+}
+
+exports.getMegaFlags = getMegaFlags;
+exports.canMegaEvo = canMegaEvo;
+exports.decisionUsesMega = decisionUsesMega;
 
 function findAnyNotNull(arr) {
 	for (let el of arr) {
@@ -134,7 +162,7 @@ function validateDecision(des) {
 	let passed = true;
 	let switched = [];
 	for (let i = 0; i < des.length; i++) {
-		if (des[i].mega) {
+		if (des[i].mega || des[i].megax || des[i].megay) {
 			if (megaConsumed) return false; // 2 mega evolutions at the same time
 			megaConsumed = true;
 		}
@@ -189,6 +217,17 @@ function cartesianProduct(tables) {
 	return comb;
 }
 
+function pushMoveChoices(table, moveId, target, moveName, opts) {
+	const zmove = !!opts.zmove;
+	const dmax = opts.dmax || false;
+	if (opts.mega) table.push(new MoveDecision(moveId, target, true, moveName, zmove, false, dmax, false));
+	if (opts.megax) table.push(new MoveDecision(moveId, target, false, moveName, zmove, false, dmax, false, true, false));
+	if (opts.megay) table.push(new MoveDecision(moveId, target, false, moveName, zmove, false, dmax, false, false, true));
+	if (opts.ultra) table.push(new MoveDecision(moveId, target, false, moveName, zmove, true, dmax, false));
+	if (opts.terastallize) table.push(new MoveDecision(moveId, target, false, moveName, zmove, false, false, true));
+	table.push(new MoveDecision(moveId, target, false, moveName, zmove, false, dmax, false));
+}
+
 exports.getDecisions = function (battle) {
 	let res = [];
 	let req = battle.request;
@@ -199,6 +238,17 @@ exports.getDecisions = function (battle) {
 		let n = 1;
 		if (battle.gametype === 'doubles') n = 2;
 		else if (battle.gametype === 'triples') n = 3;
+		const maxChosenTeamSize = req.maxChosenTeamSize || (battle.teamPreview > 1 ? battle.teamPreview : 0);
+		if (maxChosenTeamSize > 0 && req.side && req.side.pokemon) {
+			const targetSize = Math.min(maxChosenTeamSize, req.side.pokemon.length);
+			let perms = 1;
+			for (let k = 0; k < targetSize; k++) {
+				perms *= (req.side.pokemon.length - k);
+			}
+			if (perms <= 1000) {
+				n = targetSize;
+			}
+		}
 		let comb = generateTeamCombinations(req.side.pokemon.length, n);
 		for (let i = 0; i < comb.length; i++) {
 			res.push([new TeamDecision(comb[i])]);
@@ -262,18 +312,18 @@ exports.getDecisions = function (battle) {
 						}
 					}
 				}
-				let mega = false;
-				let ultra = false;
-				let terastallize = false;
-				if (active.canMegaEvo || (req.side.pokemon[i] && req.side.pokemon[i].canMegaEvo)) mega = true;
-				if (active.canUltraBurst) ultra = true;
-				if (active.canTerastallize) terastallize = true;
+				let megaFlags = getMegaFlags(active, req.side.pokemon[i]);
+				let moveOpts = {
+					mega: megaFlags.mega,
+					megax: megaFlags.megax,
+					megay: megaFlags.megay,
+					ultra: !!active.canUltraBurst,
+					terastallize: !!active.canTerastallize,
+					dmax: dmax,
+				};
 				if (!target) {
 					// No need to set the target
-					if (mega) tables[i].push(new MoveDecision(j, null, true, active.moves[j].move, false, false, dmax, false));
-					if (ultra) tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, true, dmax, false));
-					if (terastallize) tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, false, false, true));
-					tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, false, dmax, false));
+					pushMoveChoices(tables[i], j, null, active.moves[j].move, moveOpts);
 				} else if (battle.gametype in { 'freeforall': 1, 'multi': 1 }) {
 					if (target in { 'any': 1, 'normal': 1, 'adjacentFoe': 1 }) {
 						const inFront = getFrontPlayers(battle);
@@ -287,10 +337,7 @@ exports.getDecisions = function (battle) {
 							for (let tar = 0; tar < foe.active.length; tar++) {
 								if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 								if (target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, tar, true, active.moves[j].move, false, false, dmax, false));
-								if (ultra) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, true, dmax, false));
-								if (terastallize) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, false, true));
-								tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, dmax, false));
+								pushMoveChoices(tables[i], j, tar, active.moves[j].move, moveOpts);
 							}
 						}
 						const adjacent = getAdjacentPlayer(battle);
@@ -298,10 +345,7 @@ exports.getDecisions = function (battle) {
 							for (let tar = 0; tar < adjacent.active.length; tar++) {
 								if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 								if (target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-								if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 							}
 						}
 					} else if (target in { 'adjacentAlly': 1 }) {
@@ -318,10 +362,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < foe.active.length; tar++) {
 									if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 									if (target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, tar, true, active.moves[j].move, false, false, dmax, false));
-									if (ultra) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, true, dmax, false));
-									if (terastallize) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, false, true));
-									tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, dmax, false));
+									pushMoveChoices(tables[i], j, tar, active.moves[j].move, moveOpts);
 								}
 							}
 						}
@@ -330,10 +371,7 @@ exports.getDecisions = function (battle) {
 							for (let tar = 0; tar < adjacent.active.length; tar++) {
 								if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 								if (target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-								if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 							}
 						}
 					} else if (target in { 'adjacentAllyOrSelf': 1 }) {
@@ -351,10 +389,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < foe.active.length; tar++) {
 									if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 									if (target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, tar, true, active.moves[j].move, false, false, dmax, false));
-									if (ultra) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, true, dmax, false));
-									if (terastallize) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, false, true));
-									tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, dmax, false));
+									pushMoveChoices(tables[i], j, tar, active.moves[j].move, moveOpts);
 								}
 							}
 						}
@@ -364,27 +399,18 @@ exports.getDecisions = function (battle) {
 							for (let tar = 0; tar < adjacent.active.length; tar++) {
 								if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 								if (target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-								if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 							}
 						}
 						// Self
 						for (let tar = 0; tar < battle.self.active.length; tar++) {
 							if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 							if (Math.abs(tar - i) > 1) continue; // Target too far
-							if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-							if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-							if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-							tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+							pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 						}
 					} else {
 						// No need to set the target
-						if (mega) tables[i].push(new MoveDecision(j, null, true, active.moves[j].move, false, false, dmax, false));
-						if (ultra) tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, true, dmax, false));
-						if (terastallize) tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, false, false, true));
-						tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, false, dmax, false));
+						pushMoveChoices(tables[i], j, null, active.moves[j].move, moveOpts);
 					}
 				} else if (target in { 'any': 1, 'normal': 1, 'adjacentFoe': 1 }) {
 					auxHasTarget = false;
@@ -396,20 +422,14 @@ exports.getDecisions = function (battle) {
 					for (let tar = 0; tar < battle.foe.active.length; tar++) {
 						if (auxHasTarget && (!battle.foe.active[tar] || battle.foe.active[tar].fainted)) continue; // Target not found
 						if (target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-						if (mega) tables[i].push(new MoveDecision(j, tar, true, active.moves[j].move, false, false, dmax, false));
-						if (ultra) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, true, dmax, false));
-						if (terastallize) tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, false, true));
-						tables[i].push(new MoveDecision(j, tar, false, active.moves[j].move, false, false, dmax, false));
+						pushMoveChoices(tables[i], j, tar, active.moves[j].move, moveOpts);
 					}
 					if (target !== 'adjacentFoe') {
 						for (let tar = 0; tar < battle.self.active.length; tar++) {
 							if (tar === i) continue; // Not self target allowed
 							if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 							if (target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-							if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-							if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-							if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-							tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+							pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 						}
 					}
 				} else if (target in { 'adjacentAlly': 1 }) {
@@ -424,26 +444,17 @@ exports.getDecisions = function (battle) {
 						if (tar === i) continue; // Not self target allowed
 						if (auxHasAllies && (!battle.self.active[tar] || battle.self.active[tar].fainted)) continue; // Target not found
 						if (Math.abs(tar - i) > 1) continue; // Target too far
-						if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-						if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-						if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-						tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+						pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 					}
 				} else if (target in { 'adjacentAllyOrSelf': 1 }) {
 					for (let tar = 0; tar < battle.self.active.length; tar++) {
 						if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 						if (Math.abs(tar - i) > 1) continue; // Target too far
-						if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, active.moves[j].move, false, false, dmax, false));
-						if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, true, dmax, false));
-						if (terastallize) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, false, true));
-						tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, active.moves[j].move, false, false, dmax, false));
+						pushMoveChoices(tables[i], j, (-1) * (tar + 1), active.moves[j].move, moveOpts);
 					}
 				} else {
 					// No need to set the target
-					if (mega) tables[i].push(new MoveDecision(j, null, true, active.moves[j].move, false, false, dmax, false));
-					if (ultra) tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, true, dmax, false));
-					if (terastallize) tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, false, false, true));
-					tables[i].push(new MoveDecision(j, null, false, active.moves[j].move, false, false, dmax, false));
+					pushMoveChoices(tables[i], j, null, active.moves[j].move, moveOpts);
 				}
 			}
 			//z-moves -----------------------------------------------------------------------------------
@@ -455,15 +466,17 @@ exports.getDecisions = function (battle) {
 					if (!active.moves[j]) continue;
 					let zData = zMove[j];
 					if (active.moves[j].pp === 0) continue; // No more moves
-					let mega = false;
-					let ultra = false;
-					if (active.canMegaEvo || (req.side.pokemon[i] && req.side.pokemon[i].canMegaEvo)) mega = true;
-					if (active.canUltraBurst) ultra = true;
+					let megaFlags = getMegaFlags(active, req.side.pokemon[i]);
+					let zOpts = {
+						mega: megaFlags.mega,
+						megax: megaFlags.megax,
+						megay: megaFlags.megay,
+						ultra: !!active.canUltraBurst,
+						zmove: true,
+					};
 					if (!zData.target) {
 						// No need to set the target
-						if (mega) tables[i].push(new MoveDecision(j, null, true, z, true));
-						if (ultra) tables[i].push(new MoveDecision(j, null, false, z, true, true));
-						tables[i].push(new MoveDecision(j, null, false, z, true));
+						pushMoveChoices(tables[i], j, null, z, zOpts);
 					} else if (battle.gametype in { 'freeforall': 1, 'multi': 1 }) {
 						if (zData.target in { 'any': 1, 'normal': 1, 'adjacentFoe': 1 }) {
 							// Players in front
@@ -478,9 +491,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < foe.active.length; tar++) {
 									if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, tar, true, z, true));
-									if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, true, true));
-									tables[i].push(new MoveDecision(j, tar, false, z, true));
+									pushMoveChoices(tables[i], j, tar, z, zOpts);
 								}
 							}
 							// Adjacent
@@ -489,9 +500,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < adjacent.active.length; tar++) {
 									if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-									if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true, true));
-									tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true));
+									pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, zOpts);
 								}
 							}
 						} else if (zData.target in { 'adjacentAlly': 1 }) {
@@ -508,9 +517,7 @@ exports.getDecisions = function (battle) {
 									for (let tar = 0; tar < foe.active.length; tar++) {
 										if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 										if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-										if (mega) tables[i].push(new MoveDecision(j, tar, true, z, true));
-										if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, true, true));
-										tables[i].push(new MoveDecision(j, tar, false, z, true));
+										pushMoveChoices(tables[i], j, tar, z, zOpts);
 									}
 								}
 							}
@@ -520,9 +527,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < adjacent.active.length; tar++) {
 									if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-									if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true, true));
-									tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true));
+									pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, zOpts);
 								}
 							}
 						} else if (zData.target in { 'adjacentAllyOrSelf': 1 }) {
@@ -539,9 +544,7 @@ exports.getDecisions = function (battle) {
 									for (let tar = 0; tar < foe.active.length; tar++) {
 										if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 										if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-										if (mega) tables[i].push(new MoveDecision(j, tar, true, z, true));
-										if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, true, true));
-										tables[i].push(new MoveDecision(j, tar, false, z, true));
+										pushMoveChoices(tables[i], j, tar, z, zOpts);
 									}
 								}
 							}
@@ -551,24 +554,18 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < adjacent.active.length; tar++) {
 									if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-									if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true, true));
-									tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true));
+									pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, zOpts);
 								}
 							}
 							// Self
 							for (let tar = 0; tar < battle.self.active.length; tar++) {
 								if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 								if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true, true));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, zOpts);
 							}
 						} else {
 							// No need to set the target
-							if (mega) tables[i].push(new MoveDecision(j, null, true, z, true));
-							if (ultra) tables[i].push(new MoveDecision(j, null, false, z, true, true));
-							tables[i].push(new MoveDecision(j, null, false, z, true));
+							pushMoveChoices(tables[i], j, null, z, zOpts);
 						}
 					} else if (zData.target in { 'any': 1, 'normal': 1, 'adjacentFoe': 1 }) {
 						auxHasTarget = false;
@@ -580,18 +577,14 @@ exports.getDecisions = function (battle) {
 						for (let tar = 0; tar < battle.foe.active.length; tar++) {
 							if (auxHasTarget && (!battle.foe.active[tar] || battle.foe.active[tar].fainted)) continue; // Target not found
 							if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-							if (mega) tables[i].push(new MoveDecision(j, tar, true, z, true));
-							if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, true, true));
-							tables[i].push(new MoveDecision(j, tar, false, z, true));
+							pushMoveChoices(tables[i], j, tar, z, zOpts);
 						}
 						if (zData.target !== 'adjacentFoe') {
 							for (let tar = 0; tar < battle.self.active.length; tar++) {
 								if (tar === i) continue; // Not self target allowed
 								if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 								if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true, true));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, zOpts);
 							}
 						}
 					} else if (zData.target in { 'adjacentAlly': 1 }) {
@@ -606,15 +599,11 @@ exports.getDecisions = function (battle) {
 							if (tar === i) continue; // Not self target allowed
 							if (auxHasAllies && (!battle.self.active[tar] || battle.self.active[tar].fainted)) continue; // Target not found
 							if (Math.abs(tar - i) > 1) continue; // Target too far
-							if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-							if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, true));
-							tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, true));
+							pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, zOpts);
 						}
 					} else {
 						// No need to set the target
-						if (mega) tables[i].push(new MoveDecision(j, null, true, z, true));
-						if (ultra) tables[i].push(new MoveDecision(j, null, false, z, true, true));
-						tables[i].push(new MoveDecision(j, null, false, z, true));
+						pushMoveChoices(tables[i], j, null, z, zOpts);
 					}
 				}
 			}
@@ -627,10 +616,7 @@ exports.getDecisions = function (battle) {
 					if (!active.moves[j]) continue;
 					let zData = maxMoves[j];
 					if (active.moves[j].disabled || active.moves[j].pp === 0) continue; // No more moves
-					let mega = false;
-					let ultra = false;
-					if (active.canMegaEvo || (req.side.pokemon[i] && req.side.pokemon[i].canMegaEvo)) mega = true;
-					if (active.canUltraBurst) ultra = true;
+					let megaFlags = getMegaFlags(active, req.side.pokemon[i]);
 					let dmax = true;
 					if (battle.self && battle.self.active) {
 						if (battle.gametype in { 'freeforall': 1, 'multi': 1 }) {
@@ -644,11 +630,16 @@ exports.getDecisions = function (battle) {
 							}
 						}
 					}
+					let maxOpts = {
+						mega: megaFlags.mega,
+						megax: megaFlags.megax,
+						megay: megaFlags.megay,
+						ultra: !!active.canUltraBurst,
+						dmax: dmax,
+					};
 					if (!zData.target) {
 						// No need to set the target
-						if (mega) tables[i].push(new MoveDecision(j, null, true, z, false, false, dmax));
-						if (ultra) tables[i].push(new MoveDecision(j, null, false, z, false, dmax, dmax));
-						tables[i].push(new MoveDecision(j, null, false, z, false, false, dmax));
+						pushMoveChoices(tables[i], j, null, z, maxOpts);
 					} else if (battle.gametype in { 'freeforall': 1, 'multi': 1 }) {
 						if (zData.target in { 'any': 1, 'normal': 1, 'adjacentFoe': 1 }) {
 							// Players in front
@@ -663,9 +654,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < foe.active.length; tar++) {
 									if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, tar, true, z, false, false, dmax));
-									if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, false, true, dmax));
-									tables[i].push(new MoveDecision(j, tar, false, z, false, false, dmax));
+									pushMoveChoices(tables[i], j, tar, z, maxOpts);
 								}
 							}
 							// Adjacent
@@ -674,9 +663,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < adjacent.active.length; tar++) {
 									if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, false, dmax));
-									if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, true, dmax));
-									tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, false, dmax));
+									pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, maxOpts);
 								}
 							}
 						} else if (zData.target in { 'adjacentAlly': 1 }) {
@@ -693,9 +680,7 @@ exports.getDecisions = function (battle) {
 									for (let tar = 0; tar < foe.active.length; tar++) {
 										if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 										if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-										if (mega) tables[i].push(new MoveDecision(j, tar, true, z, false, false, dmax));
-										if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, false, true, dmax));
-										tables[i].push(new MoveDecision(j, tar, false, z, false, false, dmax));
+										pushMoveChoices(tables[i], j, tar, z, maxOpts);
 									}
 								}
 							}
@@ -705,9 +690,7 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < adjacent.active.length; tar++) {
 									if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, false, dmax));
-									if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, true, dmax));
-									tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, false, dmax));
+									pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, maxOpts);
 								}
 							}
 						} else if (zData.target in { 'adjacentAllyOrSelf': 1 }) {
@@ -724,9 +707,7 @@ exports.getDecisions = function (battle) {
 									for (let tar = 0; tar < foe.active.length; tar++) {
 										if (auxHasTarget && (!foe.active[tar] || foe.active[tar].fainted)) continue; // Target not found
 										if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-										if (mega) tables[i].push(new MoveDecision(j, tar, true, z, false, false, dmax));
-										if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, false, true, dmax));
-										tables[i].push(new MoveDecision(j, tar, false, z, false, false, dmax));
+										pushMoveChoices(tables[i], j, tar, z, maxOpts);
 									}
 								}
 							}
@@ -736,24 +717,18 @@ exports.getDecisions = function (battle) {
 								for (let tar = 0; tar < adjacent.active.length; tar++) {
 									if (!adjacent.active[tar] || adjacent.active[tar].fainted) continue; // Target not found
 									if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-									if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, false, dmax));
-									if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, true, dmax));
-									tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, false, dmax));
+									pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, maxOpts);
 								}
 							}
 							// Self
 							for (let tar = 0; tar < battle.self.active.length; tar++) {
 								if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 								if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, false, dmax));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, true, dmax));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, false, dmax));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, maxOpts);
 							}
 						} else {
 							// No need to set the target
-							if (mega) tables[i].push(new MoveDecision(j, null, true, z, false, false, dmax));
-							if (ultra) tables[i].push(new MoveDecision(j, null, false, z, false, true, dmax));
-							tables[i].push(new MoveDecision(j, null, false, z, false, false, dmax));
+							pushMoveChoices(tables[i], j, null, z, maxOpts);
 						}
 					} else if (zData.target in { 'any': 1, 'normal': 1, 'adjacentFoe': 1 }) {
 						auxHasTarget = false;
@@ -765,18 +740,14 @@ exports.getDecisions = function (battle) {
 						for (let tar = 0; tar < battle.foe.active.length; tar++) {
 							if (auxHasTarget && (!battle.foe.active[tar] || battle.foe.active[tar].fainted)) continue; // Target not found
 							if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && isTooFar(battle, tar, i)) continue; // Target too far
-							if (mega) tables[i].push(new MoveDecision(j, tar, true, z, false, false, dmax));
-							if (ultra) tables[i].push(new MoveDecision(j, tar, false, z, false, true, dmax));
-							tables[i].push(new MoveDecision(j, tar, false, z, false, false, dmax));
+							pushMoveChoices(tables[i], j, tar, z, maxOpts);
 						}
 						if (zData.target !== "adjacentFoe") {
 							for (let tar = 0; tar < battle.self.active.length; tar++) {
 								if (tar === i) continue; // Not self target allowed
 								if (!battle.self.active[tar] || battle.self.active[tar].fainted) continue; // Target not found
 								if (zData.target in { 'normal': 1, 'adjacentFoe': 1 } && Math.abs(tar - i) > 1) continue; // Target too far
-								if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, false, dmax));
-								if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, true, dmax));
-								tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, false, dmax));
+								pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, maxOpts);
 							}
 						}
 					} else if (zData.target in { 'adjacentAlly': 1 }) {
@@ -791,15 +762,11 @@ exports.getDecisions = function (battle) {
 							if (tar === i) continue; // Not self target allowed
 							if (auxHasAllies && (!battle.self.active[tar] || battle.self.active[tar].fainted)) continue; // Target not found
 							if (Math.abs(tar - i) > 1) continue; // Target too far
-							if (mega) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, false, dmax));
-							if (ultra) tables[i].push(new MoveDecision(j, (-1) * (tar + 1), true, z, false, true, dmax));
-							tables[i].push(new MoveDecision(j, (-1) * (tar + 1), false, z, false, false, dmax));
+							pushMoveChoices(tables[i], j, (-1) * (tar + 1), z, maxOpts);
 						}
 					} else {
 						// No need to set the target
-						if (mega) tables[i].push(new MoveDecision(j, null, true, z, false, false, dmax));
-						if (ultra) tables[i].push(new MoveDecision(j, null, false, z, false, true, dmax));
-						tables[i].push(new MoveDecision(j, null, false, z, false, false, dmax));
+						pushMoveChoices(tables[i], j, null, z, maxOpts);
 					}
 				}
 			}
